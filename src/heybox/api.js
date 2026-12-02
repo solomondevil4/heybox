@@ -4,6 +4,8 @@ const {
   APP_REFERER,
   APP_UA,
   DATA_BASE,
+  DEFAULT_RETRIES,
+  DEFAULT_TIMEOUT_MS,
   HKEY_API,
   WEB_PROFILE,
   WEB_UA,
@@ -48,7 +50,10 @@ function validateSignaturePayload(payload, timeSec, report = false) {
 
 class HeyboxAppClient extends HttpClient {
   constructor(account, options = {}) {
-    super({ timeoutMs: options.timeoutMs || 15000, retries: options.retries ?? 0 });
+    super({
+      timeoutMs: options.timeoutMs || DEFAULT_TIMEOUT_MS,
+      retries: options.retries ?? DEFAULT_RETRIES,
+    });
     this.account = account;
     this.runtime = options.runtime || { version: "", build: "" };
   }
@@ -172,7 +177,10 @@ class HeyboxAppClient extends HttpClient {
 
 class HeyboxWebClient extends HttpClient {
   constructor(account, options = {}) {
-    super({ timeoutMs: options.timeoutMs || 15000, retries: Number.isInteger(options.retries) ? options.retries : 1 });
+    super({
+      timeoutMs: options.timeoutMs || DEFAULT_TIMEOUT_MS,
+      retries: Number.isInteger(options.retries) ? options.retries : DEFAULT_RETRIES,
+    });
     this.account = account;
     this.version = options.version || WEB_VERSION;
     this.clientVersion = options.clientVersion || WEB_PROFILE.x_client_version;
