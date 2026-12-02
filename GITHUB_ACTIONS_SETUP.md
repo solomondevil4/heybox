@@ -7,15 +7,26 @@
 ## 一、整体链路
 
 ```
-cron 08:00(北京) ──► Actions 启动 ubuntu runner
-                      ├─ npm ci
-                      ├─ node heybox_sign.js   ← 签到 + 分享任务 + H币统计
-                      ├─ Step Summary          ← Actions 页面直接看结果
-                      ├─ Artifact              ← 完整日志留 7 天
-                      └─ Issue 日报            ← 触发 GitHub 通知（邮件/App）
-                      
-keepalive job ──────► 每天重置「60 天不活跃」计数器，防止定时任务被停用
+sign.yml   cron 08:00(北京) 主触发 ──┐
+           cron 12:00(北京) 兜底 ────┤
+                                     ▼
+                        Actions 启动 ubuntu runner
+                          ├─ npm ci
+                          ├─ node heybox_sign.js   ← 签到 + 分享任务 + H币统计
+                          ├─ Step Summary          ← Actions 页面直接看结果
+                          ├─ Artifact              ← 完整日志留 7 天
+                          ├─ 去重判断              ← 当天已成功通知过就跳过
+                          └─ QQ 邮件 + Issue 日报  ← 触发通知
+
+keepalive.yml  cron 09:00(北京) ──► 每天把 keepalive.yml 和 sign.yml 一起重新 enable
+                                    重置「60 天不活跃」计数器
 ```
+
+**为什么保活要独立成文件**：如果写在 `sign.yml` 里，一旦它被停用，自己的 schedule 就不再触发，保活也跟着失效——自锁。拆开后两者互相救援，已实测：手动停用 `sign.yml` 后跑一次 `keepalive`，它能自动把 `sign.yml` 救回 `active`。
+
+**为什么有两个 cron**：GitHub 免费 runner 的 cron 实测会延迟 3~6 小时，偶尔直接跳过。主触发漏了由兜底补上；脚本本身幂等（已签到返回「今日已签到」），多跑一次不会重复签到。
+
+**为什么一天只收一封邮件**：`sign.yml` 里有个「判断今天是否已通知」步骤，依据日报 Issue 里最新评论的日期。当天已有成功记录且本次也成功 → 跳过。失败永不跳过。
 
 `heybox_sign.js` 一个脚本就覆盖了你要的三件事：
 
@@ -110,7 +121,8 @@ GitHub 只对「失败」的运行默认发邮件，成功不会打扰你。两�
 
 | 位置 | 你会看到 |
 |---|---|
-| 每天 08:00 左右 | 自动跑一次（GitHub 定时任务可能延迟 3~15 分钟，属正常） |
+| 每天 08:00 左右 | 自动跑一次（GitHub 定时任务可能延迟 3~6 小时，属正常） |
+| 每天 12:00 左右 | 兜底触发一次；若当天已成功通知过则静默跳过 |
 | Actions 页面 | 绿勾 = 全部任务完成；红叉 = 有账号任务未完成或接口异常 |
 | 运行详情 → Summary | 一张表 + 完整签到日志 |
 | Issue `小黑盒签到日报` | 每天一条结果评论（同时触发通知） |
@@ -133,7 +145,7 @@ GitHub 只对「失败」的运行默认发邮件，成功不会打扰你。两�
 | `缺少 secret HEYBOX_CK` 直接报错 | 同上 | 工作流已内置这道检查，属于预期报错 |
 | `hkey接口失败` / `hkey接口未返回hkey` | 第三方 `hkey.qcciii.com` 挂了，或在拦机房 IP | 稍后重试；连续多天失败说明服务不可用，App 通道全废 |
 | 某任务 `未完成` | 接口延迟结算 / 规则变了 / 需要 App 原生行为 | 看 `(…)` 括号里的原因；偶发可忽略，连续发生说明脚本要更新 |
-| 定时不触发 | 工作流被 60 天规则停用 / 不在默认分支 / fork 未 Enable | 检查 `keepalive` job 是否在跑 |
+| 定时不触发 | 工作流被停用 / 不在默认分支 / fork 未 Enable | 看 `keepalive.yml` 有没有在跑；被停就手动点一次 Enable |
 | 收不到通知 | Actions 通知没开 / 没 Watch 仓库 | 回到步骤 5 |
 | `通知发送失败: sendNotify.js not found` | 脚本会尝试加载青龙的 `sendNotify.js`，仓库里没有 | **无害**，已被捕获，不影响任务；通知走 Issue 那条链路 |
 
@@ -141,9 +153,9 @@ GitHub 只对「失败」的运行默认发邮件，成功不会打扰你。两�
 
 ## 五、几个必须知道的前提
 
-1. **Actions 的 cron 不准**。延迟 3~15 分钟是常态，整点更严重。签到无所谓，但 `heybox_rush.js`（定时抢券）**不要**用 Actions，精度不够。
-2. **60 天规则针对公开仓库**。`keepalive` job 每天调 API 重置计数器，所以你不用手动 commit 保活、也不用定期去点按钮。前提是它必须跑在 `schedule` 触发里——一旦被停用，定时不再触发，keepalive 也救不回来，只能手动去 Actions 页面 Enable 一次。
-3. **Cookie 会过期**。表现为日志里 `请登录` / 登录态失效，重新抓一次 Cookie 更新 Secret 即可。
+1. **Actions 的 cron 不准**。实测延迟 3~6 小时是常态，偶尔直接跳过。所以配了 `0 0` 主触发 + `0 4` 兜底两班。签到无所谓，但 `heybox_rush.js`（定时抢券）**不要**用 Actions，精度差几个数量级。
+2. **60 天规则针对公开仓库**。`keepalive.yml` 每天调 enable 接口重置计数器，且因为独立成文件，不存在「被停用后自己也跑不了」的自锁。已实测：停用 `sign.yml` 后跑 `keepalive` 能自动救回。
+3. **Cookie 会过期**。表现为日志里 `请登录` / 登录态失效，重新抓一次 Cookie 更新 Secret 即可。App 端 pkey 在 `/data/data/com.max.xiaoheihe/shared_prefs/user.xml`，token 在 `cache/hblog/content/net/log`，模拟器 root 可直接读。
 4. **公开仓库的可见性**。仓库是 public，那么 Actions 日志、Summary、那个 Issue 全部公开。脚本自身做了打码（`pkey` / `x_xhh_tokenid` / `hkey` / `nonce`），但**昵称和 H 币数量是明文**，介意就把仓库改私有（私有仓库不受 60 天规则限制，2000 分钟/月免费额度足够）。
 5. **合规风险**。伪造设备指纹、伪造分享与浏览行为刷任务，违反平台用户协议，账号被风控或封禁是合理预期。自己决定是否承担。
 
