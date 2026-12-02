@@ -200,13 +200,6 @@ jobs:
             gh issue create --title "小黑盒签到日报" --body "$BODY"
           fi
 
-  # 公开仓库的 60 天不活跃停用规则，靠这个 job 每天重置计数器
-  # 必须在 schedule 触发时执行，否则一旦被停用就再也跑不起来
-  keepalive:
-    name: 保活
-    if: github.event_name == 'schedule'
-    runs-on: ubuntu-latest
-    permissions:
-      actions: write
-    steps:
-      - uses: liskin/gh-workflow-keepalive@v1
+  # 保活已移到独立的 keepalive.yml
+  # 放在同一个文件里会自锁：sign.yml 被停用后它的 schedule 不再触发，
+  # 保活 job 也就永远跑不了。独立文件后两者互相救援。

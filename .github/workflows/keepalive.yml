@@ -1,0 +1,46 @@
+name: keepalive
+
+# 独立保活：防止公开仓库「60 天无活动」自动停用定时任务
+#
+# 为什么单独一个文件：
+#   如果保活逻辑写在 sign.yml 里，一旦 sign.yml 被停用，它自己的 schedule 不再触发，
+#   保活也就跟着跑不了 —— 自锁。放在独立文件里，两者互相独立：
+#   keepalive.yml 每天把自己和 sign.yml 一起重新 enable，任意一个被停都能救回来。
+#
+# 为什么这样能重置计数器：
+#   调用 enable 接口本身就算仓库活动，计数器清零，所以永远不会攒满 60 天。
+
+on:
+  schedule:
+    # UTC 01:00 = 北京 09:00，错开签到任务，避免抢同一批 runner
+    - cron: '0 1 * * *'
+  workflow_dispatch:
+
+permissions:
+  actions: write   # 重新 enable 工作流所必需
+
+jobs:
+  keepalive:
+    name: 保活
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 重新启用本工作流与签到工作流
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -u
+          repo="${GITHUB_REPOSITORY}"
+          for wf in keepalive.yml sign.yml; do
+            code=$(gh api -X PUT "repos/${repo}/actions/workflows/${wf}/enable" \
+                     -H "Accept: application/vnd.github+json" \
+                     --silent -i 2>/dev/null | head -n 1 || true)
+            echo "${wf}: ${code:-调用失败}"
+          done
+
+      - name: 确认状态
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh api "repos/${GITHUB_REPOSITORY}/actions/workflows" \
+            --jq '.workflows[] | "\(.path) -> \(.state)"'
