@@ -4,7 +4,13 @@ name: heybox-daily
 # 也可在 Actions 页面点 Run workflow 手动跑
 on:
   schedule:
+    # 主触发：UTC 00:00 = 北京 08:00
     - cron: '0 0 * * *'
+    # 兜底触发：UTC 04:00 = 北京 12:00
+    # GitHub 的 cron 经常延迟甚至跳过，主触发漏了由这次补上。
+    # 脚本本身幂等（已签到会返回「今日已签到」），多跑一次不会重复签到。
+    # 邮件做了去重：当天已有成功记录时，第二次不再发信（见「QQ 邮箱通知」步骤）。
+    - cron: '0 4 * * *'
   workflow_dispatch:
 
 # 防止上一次还没跑完又叠加一次
@@ -129,10 +135,41 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
+      # 判断今天是否已经通知过（去重）
+      # 一天有两次定时触发，但默认只收到一封邮件 / 一条 Issue 评论。
+      # 依据是日报 Issue 里最新一条评论的日期（北京时间）。
+      #   主触发成功 → 通知 → 兜底触发看到今天的记录 → 跳过
+      #   主触发失败 → 通知（失败也要知道）→ 兜底成功 → 再发一封（说明已补上）
+      - name: 判断今天是否已通知
+        id: dedup
+        if: always()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TODAY=$(TZ=Asia/Shanghai date '+%Y-%m-%d')
+          NUM=$(gh issue list --state open --search "小黑盒签到日报 in:title" \
+                --json number --jq '.[0].number // empty' 2>/dev/null)
+          LAST=""
+          if [ -n "$NUM" ]; then
+            LAST=$(gh issue view "$NUM" --json comments \
+                   --jq '.comments[-1].body // ""' 2>/dev/null | head -n 1)
+          fi
+          if [ -n "$LAST" ] && printf '%s' "$LAST" | grep -q "$TODAY"; then
+            # 今天已有记录：只有当今天已成功、且本次也成功时才跳过
+            if printf '%s' "$LAST" | grep -q '全部完成' && [ "${{ job.status }}" = "success" ]; then
+              echo "should=0" >> "$GITHUB_OUTPUT"
+              echo "今天（$TODAY）已通知过且已成功，本次跳过"
+              exit 0
+            fi
+          fi
+          echo "should=1" >> "$GITHUB_OUTPUT"
+          echo "本次需要通知"
+
       # 通过 QQ 邮箱 SMTP 推送结果（成功 / 失败都发）
       # 不想要这个功能：删掉本步骤 + secrets 里的 QQ_EMAIL / QQ_SMTP_AUTH_CODE
       - name: QQ 邮箱通知
-        if: always()
+        if: always() && steps.dedup.outputs.should != '0'
         continue-on-error: true
         env:
           QQ_USER: ${{ secrets.QQ_EMAIL }}
@@ -142,9 +179,10 @@ jobs:
         run: python3 .github/scripts/notify_qq.py
 
       # 把每天的结果追加到一个固定 Issue，触发 GitHub 通知（邮件 / App 推送）
+      # 与邮件共用同一个去重判断，避免一天两条评论
       # 不想要这个功能：删掉本步骤 + 顶部 permissions 里的 issues: write
       - name: 写入日报 Issue（触发通知）
-        if: always()
+        if: always() && steps.dedup.outputs.should != '0'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
