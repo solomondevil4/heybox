@@ -37,6 +37,12 @@ const PATH_VIEW_TIME = "/bbs/app/link/view/time";
 const POST_SHARE_VIEW_SECONDS = 5;
 const POST_SHARE_VIEW_MILLISECONDS = 5000;
 const SHARE_TASK_SETTLE_MS = 2200;
+// 结算轮询：服务端异步结算，首次等待后仍可能返回 waiting，需要多次回查
+const SHARE_SETTLE_INTERVAL_MS = 1500;
+const SHARE_SETTLE_MAX_TRIES = 6;
+const SIGN_SETTLE_FIRST_MS = 800;
+const SIGN_SETTLE_INTERVAL_MS = 1200;
+const SIGN_SETTLE_MAX_TRIES = 6;
 const TASK_LIST_ERROR_CODE = "HEYBOX_TASK_LIST_INVALID";
 const DAILY_SHARE_TASK_IDS = Object.freeze(["1", "19", "31"]);
 
@@ -265,14 +271,19 @@ function isDailyTask(task) {
   return isSignTask(task) || task.reportTaskType === "daily";
 }
 
+// 服务端任务结算是异步的，只等固定一小段时间再查一次会误判为 waiting/未完成。
+// 历史失败绝大多数都是这个原因（签到 800ms、分享 2200ms 各只查一次），这里改成轮询。
 async function settleShareTask(task, fetchSnapshotFn, detail) {
-  await tools.sleep(SHARE_TASK_SETTLE_MS);
-  const snapshot = await fetchSnapshotFn();
-  const after = findTaskByKey(snapshot, taskKey(task));
-  if (after && after.state === FINISH_STATE) {
-    return { ok: true, message: `${task.title} 完成${detail ? ` ${detail}` : ""}`, snapshot };
+  let snapshot = null;
+  for (let attempt = 0; attempt < SHARE_SETTLE_MAX_TRIES; attempt += 1) {
+    await tools.sleep(attempt === 0 ? SHARE_TASK_SETTLE_MS : SHARE_SETTLE_INTERVAL_MS);
+    snapshot = await fetchSnapshotFn();
+    const after = findTaskByKey(snapshot, taskKey(task));
+    if (after && after.state === FINISH_STATE) {
+      return { ok: true, message: `${task.title} 完成${detail ? ` ${detail}` : ""}`, snapshot };
+    }
   }
-  return { ok: false, message: responseFailure(`${task.title} 未完成`, snapshot.payload) };
+  return { ok: false, message: responseFailure(`${task.title} 未完成`, snapshot?.payload) };
 }
 
 async function executeSign(client) {
@@ -282,17 +293,24 @@ async function executeSign(client) {
   }
   const firstState = tools.toText(signResp?.result?.state);
   if (firstState === "ignore") return { ok: true, message: "今日已签到" };
-  await tools.sleep(800);
-  const finalPayload = await client.getJson(PATH_STATE);
-  const status = tools.toText(finalPayload?.status);
-  const result = finalPayload?.result || {};
-  const state = tools.toText(result.state);
-  if (status === OK_STATE && (state === OK_STATE || state === "ignore")) {
-    const parts = [];
-    if (result.sign_in_coin) parts.push(`+${result.sign_in_coin}H币`);
-    if (result.sign_in_exp) parts.push(`+${result.sign_in_exp}经验`);
-    if (result.sign_in_streak) parts.push(`连签${result.sign_in_streak}天`);
-    return { ok: true, message: parts.length ? parts.join(" ") : "签到完成" };
+
+  let finalPayload = null;
+  let state = "";
+  for (let attempt = 0; attempt < SIGN_SETTLE_MAX_TRIES; attempt += 1) {
+    await tools.sleep(attempt === 0 ? SIGN_SETTLE_FIRST_MS : SIGN_SETTLE_INTERVAL_MS);
+    finalPayload = await client.getJson(PATH_STATE);
+    const status = tools.toText(finalPayload?.status);
+    const result = finalPayload?.result || {};
+    state = tools.toText(result.state);
+    if (status === OK_STATE && (state === OK_STATE || state === "ignore")) {
+      const parts = [];
+      if (result.sign_in_coin) parts.push(`+${result.sign_in_coin}H币`);
+      if (result.sign_in_exp) parts.push(`+${result.sign_in_exp}经验`);
+      if (result.sign_in_streak) parts.push(`连签${result.sign_in_streak}天`);
+      return { ok: true, message: parts.length ? parts.join(" ") : "签到完成" };
+    }
+    // waiting 是「还在结算」，继续等；其他状态说明服务端明确拒绝，没必要再轮询
+    if (state && state !== WAITING_STATE) break;
   }
   return { ok: false, message: responseFailure(tools.toText(finalPayload?.msg) || state || "签到失败", finalPayload) };
 }
