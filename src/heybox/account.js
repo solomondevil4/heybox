@@ -35,8 +35,10 @@ class HeyboxAccount extends BasicAccount {
     this.appProfile = {
       ...APP_PROFILE,
       device_info: this.deviceInfo,
+      // hkey 服务要求纯数字版本串，非纯数字一律兜底（上游 85d0244 的修复）
       os_version: normalizeOsVersion(fields.get("os_version")),
       dw: fields.get("dw") || "360",
+      // 上游 2a405b0 允许省略 channel；这里保留默认值，缺省时不下发空串
       channel: fields.get("channel") || "heybox",
     };
     this.appCookie = buildAppCookie(rawData);
